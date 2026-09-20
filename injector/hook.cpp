@@ -187,6 +187,16 @@ static void applyInputMethodState() {
                 conversionCompartment.setIntValue(clientId, newMode);
             }
         }
+
+        // if (g_isWeaselToggleImeOnOpenClose && g_pSharedData->conversionModeNative &&
+        //     !g_pSharedData->keyboardOpenClose) {
+        //     TfCompartment ocCompartment =
+        //         compartmentMgr.getCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
+        //     ScopedVariant varOC = ocCompartment.getValue();
+        //     if (varOC.isInt() && varOC.asInt() == 0) {
+        //         ocCompartment.setIntValue(clientId, 1);
+        //     }
+        // }
     }
 
     if (!SetEvent(g_hEvent)) {

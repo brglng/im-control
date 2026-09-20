@@ -12,7 +12,7 @@ class TfCompartmentMgr {
 public:
     // Adopts an already-acquired ITfCompartmentMgr reference.
     explicit TfCompartmentMgr(ITfCompartmentMgr* compartmentMgr) noexcept
-        : m_compartmentMgr(compartmentMgr) {}
+        : mCompartmentMgr(compartmentMgr) {}
 
     TfCompartmentMgr(const TfCompartmentMgr&) = delete;
     TfCompartmentMgr& operator=(const TfCompartmentMgr&) = delete;
@@ -24,7 +24,7 @@ public:
     // Throws COMError when the call fails.
     TfCompartment getCompartment(REFGUID guid) const {
         ITfCompartment* compartment = nullptr;
-        HRESULT hr = m_compartmentMgr.get()->GetCompartment(guid, &compartment);
+        HRESULT hr = mCompartmentMgr.get()->GetCompartment(guid, &compartment);
         ComPtr<ITfCompartment> acquiredCompartment(compartment);
         if (FAILED(hr)) {
             throw COMError(hr, "ITfCompartmentMgr::GetCompartment");
@@ -36,7 +36,7 @@ public:
     }
 
 private:
-    ComPtr<ITfCompartmentMgr> m_compartmentMgr;
+    ComPtr<ITfCompartmentMgr> mCompartmentMgr;
 };
 
 #endif /* end of include guard: COM_TF_COMPARTMENT_MGR_HPP */

@@ -13,15 +13,15 @@ class WinAPIError : public std::runtime_error {
 public:
     WinAPIError(DWORD code, std::string operation)
         : std::runtime_error(buildMessage(code, operation)),
-          m_code(code),
-          m_operation(std::move(operation)) {}
+          mCode(code),
+          mOperation(std::move(operation)) {}
 
     DWORD code() const noexcept {
-        return m_code;
+        return mCode;
     }
 
     const std::string& operation() const noexcept {
-        return m_operation;
+        return mOperation;
     }
 
 private:
@@ -31,8 +31,8 @@ private:
         return operation + buffer;
     }
 
-    DWORD m_code;
-    std::string m_operation;
+    DWORD mCode;
+    std::string mOperation;
 };
 
 #endif /* end of include guard: WINAPI_ERROR_HPP */

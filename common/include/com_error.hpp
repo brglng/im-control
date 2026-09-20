@@ -13,15 +13,15 @@ class COMError : public std::runtime_error {
 public:
     COMError(HRESULT hr, std::string operation)
         : std::runtime_error(buildMessage(hr, operation)),
-          m_hr(hr),
-          m_operation(std::move(operation)) {}
+          mHr(hr),
+          mOperation(std::move(operation)) {}
 
     HRESULT code() const noexcept {
-        return m_hr;
+        return mHr;
     }
 
     const std::string& operation() const noexcept {
-        return m_operation;
+        return mOperation;
     }
 
 private:
@@ -31,8 +31,8 @@ private:
         return operation + buffer;
     }
 
-    HRESULT m_hr;
-    std::string m_operation;
+    HRESULT mHr;
+    std::string mOperation;
 };
 
 #endif /* end of include guard: COM_ERROR_HPP */

@@ -27,7 +27,7 @@ public:
         if (!acquiredProfiles) {
             throw COMError(E_POINTER, "CoCreateInstance(CLSID_TF_InputProcessorProfiles, IID_ITfInputProcessorProfiles)");
         }
-        m_profiles = std::move(acquiredProfiles);
+        mProfiles = std::move(acquiredProfiles);
     }
 
     TfInputProcessorProfiles(const TfInputProcessorProfiles&) = delete;
@@ -40,7 +40,7 @@ public:
     // Throws COMError when the call fails.
     Bstr getLanguageProfileDescription(REFCLSID clsid, LANGID langid, REFGUID guidProfile) const {
         BSTR rawDescription = nullptr;
-        HRESULT hr = m_profiles.get()->GetLanguageProfileDescription(clsid, langid, guidProfile, &rawDescription);
+        HRESULT hr = mProfiles.get()->GetLanguageProfileDescription(clsid, langid, guidProfile, &rawDescription);
         Bstr description(rawDescription);
         if (FAILED(hr)) {
             throw COMError(hr, "ITfInputProcessorProfiles::GetLanguageProfileDescription");
@@ -49,7 +49,7 @@ public:
     }
 
 private:
-    ComPtr<ITfInputProcessorProfiles> m_profiles;
+    ComPtr<ITfInputProcessorProfiles> mProfiles;
 };
 
 #endif /* end of include guard: COM_TF_INPUT_PROCESSOR_PROFILES_HPP */

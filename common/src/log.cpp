@@ -9,9 +9,9 @@
 #include "log.hpp"
 
 class LogFile {
-    FILE* m_file;
+    FILE* mFile;
 public:
-    LogFile() : m_file(nullptr) {}
+    LogFile() : mFile(nullptr) {}
 
     void init(const char* name) {
         std::string filename;
@@ -24,7 +24,7 @@ public:
                 filename += '\\';
                 filename += name;
                 filename += ".log";
-                m_file = fopen(filename.c_str(), "w");
+                mFile = fopen(filename.c_str(), "w");
             }
         }
     }
@@ -32,30 +32,30 @@ public:
     LogFile(const LogFile&) = delete;
     LogFile& operator=(const LogFile&) = delete;
 
-    LogFile(LogFile&& other) noexcept : m_file(other.m_file) {
-        other.m_file = nullptr;
+    LogFile(LogFile&& other) noexcept : mFile(other.mFile) {
+        other.mFile = nullptr;
     }
 
     LogFile& operator=(LogFile&& other) noexcept {
         if (this != &other) {
-            if (m_file) {
-                fclose(m_file);
+            if (mFile) {
+                fclose(mFile);
             }
-            m_file = other.m_file;
-            other.m_file = nullptr;
+            mFile = other.mFile;
+            other.mFile = nullptr;
         }
         return *this;
     }
 
     ~LogFile() {
-        if (m_file) {
-            fclose(m_file);
-            m_file = nullptr;
+        if (mFile) {
+            fclose(mFile);
+            mFile = nullptr;
         }
     }
 
     FILE* get() const {
-        return m_file;
+        return mFile;
     }
 };
 

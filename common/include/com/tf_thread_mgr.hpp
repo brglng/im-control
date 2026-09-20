@@ -59,25 +59,25 @@ public:
     TfThreadMgr& operator=(const TfThreadMgr&) = delete;
 
     TfThreadMgr(TfThreadMgr&& other) noexcept
-        : m_threadMgr(std::move(other.m_threadMgr)),
-          m_module(other.m_module),
-          m_ownsModule(other.m_ownsModule),
-          m_clientId(other.m_clientId) {
-        other.m_module = nullptr;
-        other.m_ownsModule = false;
-        other.m_clientId = TF_CLIENTID_NULL;
+        : mThreadMgr(std::move(other.mThreadMgr)),
+          mModule(other.mModule),
+          mOwnsModule(other.mOwnsModule),
+          mClientId(other.mClientId) {
+        other.mModule = nullptr;
+        other.mOwnsModule = false;
+        other.mClientId = TF_CLIENTID_NULL;
     }
 
     TfThreadMgr& operator=(TfThreadMgr&& other) noexcept {
         if (this != &other) {
             release();
-            m_threadMgr = std::move(other.m_threadMgr);
-            m_module = other.m_module;
-            m_ownsModule = other.m_ownsModule;
-            m_clientId = other.m_clientId;
-            other.m_module = nullptr;
-            other.m_ownsModule = false;
-            other.m_clientId = TF_CLIENTID_NULL;
+            mThreadMgr = std::move(other.mThreadMgr);
+            mModule = other.mModule;
+            mOwnsModule = other.mOwnsModule;
+            mClientId = other.mClientId;
+            other.mModule = nullptr;
+            other.mOwnsModule = false;
+            other.mClientId = TF_CLIENTID_NULL;
         }
         return *this;
     }
@@ -90,11 +90,11 @@ public:
     // The manager is deactivated automatically in the destructor.
     TfClientId activate() {
         TfClientId clientId = TF_CLIENTID_NULL;
-        HRESULT hr = m_threadMgr.get()->Activate(&clientId);
+        HRESULT hr = mThreadMgr.get()->Activate(&clientId);
         if (FAILED(hr)) {
             throw COMError(hr, "ITfThreadMgr::Activate");
         }
-        m_clientId = clientId;
+        mClientId = clientId;
         return clientId;
     }
 
@@ -102,7 +102,7 @@ public:
     // Throws COMError when the interface is not available.
     TfCompartmentMgr compartmentMgr() const {
         ITfCompartmentMgr* compartmentMgr = nullptr;
-        HRESULT hr = m_threadMgr.get()->QueryInterface(IID_ITfCompartmentMgr, reinterpret_cast<void**>(&compartmentMgr));
+        HRESULT hr = mThreadMgr.get()->QueryInterface(IID_ITfCompartmentMgr, reinterpret_cast<void**>(&compartmentMgr));
         ComPtr<ITfCompartmentMgr> acquiredCompartmentMgr(compartmentMgr);
         if (FAILED(hr)) {
             throw COMError(hr, "ITfThreadMgr::QueryInterface(IID_ITfCompartmentMgr)");
@@ -117,28 +117,28 @@ private:
     typedef HRESULT(WINAPI* PFN_TF_GetThreadMgr)(ITfThreadMgr**);
 
     TfThreadMgr(ITfThreadMgr* threadMgr, HMODULE module, bool ownsModule) noexcept
-        : m_threadMgr(threadMgr),
-          m_module(module),
-          m_ownsModule(ownsModule),
-          m_clientId(TF_CLIENTID_NULL) {}
+        : mThreadMgr(threadMgr),
+          mModule(module),
+          mOwnsModule(ownsModule),
+          mClientId(TF_CLIENTID_NULL) {}
 
     void release() noexcept {
-        if (m_clientId != TF_CLIENTID_NULL && m_threadMgr) {
-            m_threadMgr.get()->Deactivate();
-            m_clientId = TF_CLIENTID_NULL;
+        if (mClientId != TF_CLIENTID_NULL && mThreadMgr) {
+            mThreadMgr.get()->Deactivate();
+            mClientId = TF_CLIENTID_NULL;
         }
-        m_threadMgr.reset();
-        if (m_ownsModule && m_module) {
-            FreeLibrary(m_module);
-            m_module = nullptr;
-            m_ownsModule = false;
+        mThreadMgr.reset();
+        if (mOwnsModule && mModule) {
+            FreeLibrary(mModule);
+            mModule = nullptr;
+            mOwnsModule = false;
         }
     }
 
-    ComPtr<ITfThreadMgr> m_threadMgr;
-    HMODULE m_module;
-    bool m_ownsModule;
-    TfClientId m_clientId;
+    ComPtr<ITfThreadMgr> mThreadMgr;
+    HMODULE mModule;
+    bool mOwnsModule;
+    TfClientId mClientId;
 };
 
 #endif /* end of include guard: COM_TF_THREAD_MGR_HPP */

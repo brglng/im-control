@@ -10,7 +10,7 @@
 class EnumTfInputProcessorProfiles {
 public:
     explicit EnumTfInputProcessorProfiles(IEnumTfInputProcessorProfiles* enumerator) noexcept
-        : m_enumerator(enumerator) {}
+        : mEnumerator(enumerator) {}
 
     EnumTfInputProcessorProfiles(const EnumTfInputProcessorProfiles&) = delete;
     EnumTfInputProcessorProfiles& operator=(const EnumTfInputProcessorProfiles&) = delete;
@@ -22,7 +22,7 @@ public:
     // exhausted; throws COMError when the enumeration fails.
     bool next(TF_INPUTPROCESSORPROFILE& profile) const {
         ULONG fetched = 0;
-        HRESULT hr = m_enumerator.get()->Next(1, &profile, &fetched);
+        HRESULT hr = mEnumerator.get()->Next(1, &profile, &fetched);
         if (FAILED(hr)) {
             throw COMError(hr, "IEnumTfInputProcessorProfiles::Next");
         }
@@ -30,7 +30,7 @@ public:
     }
 
 private:
-    ComPtr<IEnumTfInputProcessorProfiles> m_enumerator;
+    ComPtr<IEnumTfInputProcessorProfiles> mEnumerator;
 };
 
 #endif /* end of include guard: COM_ENUM_TF_INPUT_PROCESSOR_PROFILES_HPP */

@@ -7,20 +7,20 @@
 // Frees the string with SysFreeString in the destructor.
 class Bstr {
 public:
-    Bstr() noexcept : m_bstr(nullptr) {}
-    explicit Bstr(BSTR bstr) noexcept : m_bstr(bstr) {}
+    Bstr() noexcept : mBstr(nullptr) {}
+    explicit Bstr(BSTR bstr) noexcept : mBstr(bstr) {}
 
     Bstr(const Bstr&) = delete;
     Bstr& operator=(const Bstr&) = delete;
 
-    Bstr(Bstr&& other) noexcept : m_bstr(other.m_bstr) {
-        other.m_bstr = nullptr;
+    Bstr(Bstr&& other) noexcept : mBstr(other.mBstr) {
+        other.mBstr = nullptr;
     }
 
     Bstr& operator=(Bstr&& other) noexcept {
         if (this != &other) {
-            reset(other.m_bstr);
-            other.m_bstr = nullptr;
+            reset(other.mBstr);
+            other.mBstr = nullptr;
         }
         return *this;
     }
@@ -30,26 +30,26 @@ public:
     }
 
     void reset(BSTR bstr = nullptr) noexcept {
-        if (m_bstr) {
-            SysFreeString(m_bstr);
+        if (mBstr) {
+            SysFreeString(mBstr);
         }
-        m_bstr = bstr;
+        mBstr = bstr;
     }
 
     BSTR get() const noexcept {
-        return m_bstr;
+        return mBstr;
     }
 
     const wchar_t* c_str() const noexcept {
-        return m_bstr;
+        return mBstr;
     }
 
     explicit operator bool() const noexcept {
-        return m_bstr != nullptr;
+        return mBstr != nullptr;
     }
 
 private:
-    BSTR m_bstr;
+    BSTR mBstr;
 };
 
 #endif /* end of include guard: COM_BSTR_HPP */

@@ -9,40 +9,40 @@
 // initialization (S_OK or S_FALSE).
 class ComInitializer {
 public:
-    explicit ComInitializer(DWORD initFlags = COINIT_APARTMENTTHREADED) : m_uninitialize(false) {
+    explicit ComInitializer(DWORD initFlags = COINIT_APARTMENTTHREADED) : mUninitialize(false) {
         HRESULT hr = CoInitializeEx(nullptr, initFlags);
         if (FAILED(hr)) {
             throw COMError(hr, "CoInitializeEx");
         }
-        m_uninitialize = SUCCEEDED(hr);
+        mUninitialize = SUCCEEDED(hr);
     }
 
     ComInitializer(const ComInitializer&) = delete;
     ComInitializer& operator=(const ComInitializer&) = delete;
 
-    ComInitializer(ComInitializer&& other) noexcept : m_uninitialize(other.m_uninitialize) {
-        other.m_uninitialize = false;
+    ComInitializer(ComInitializer&& other) noexcept : mUninitialize(other.mUninitialize) {
+        other.mUninitialize = false;
     }
 
     ComInitializer& operator=(ComInitializer&& other) noexcept {
         if (this != &other) {
-            if (m_uninitialize) {
+            if (mUninitialize) {
                 CoUninitialize();
             }
-            m_uninitialize = other.m_uninitialize;
-            other.m_uninitialize = false;
+            mUninitialize = other.mUninitialize;
+            other.mUninitialize = false;
         }
         return *this;
     }
 
     ~ComInitializer() {
-        if (m_uninitialize) {
+        if (mUninitialize) {
             CoUninitialize();
         }
     }
 
 private:
-    bool m_uninitialize;
+    bool mUninitialize;
 };
 
 #endif /* end of include guard: COM_INITIALIZER_HPP */

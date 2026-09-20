@@ -8,55 +8,55 @@
 class ScopedVariant {
 public:
     ScopedVariant() noexcept {
-        VariantInit(&m_variant);
+        VariantInit(&mVariant);
     }
 
     ScopedVariant(const ScopedVariant&) = delete;
     ScopedVariant& operator=(const ScopedVariant&) = delete;
 
-    ScopedVariant(ScopedVariant&& other) noexcept : m_variant(other.m_variant) {
-        VariantInit(&other.m_variant);
+    ScopedVariant(ScopedVariant&& other) noexcept : mVariant(other.mVariant) {
+        VariantInit(&other.mVariant);
     }
 
     ScopedVariant& operator=(ScopedVariant&& other) noexcept {
         if (this != &other) {
             reset();
-            m_variant = other.m_variant;
-            VariantInit(&other.m_variant);
+            mVariant = other.mVariant;
+            VariantInit(&other.mVariant);
         }
         return *this;
     }
 
     ~ScopedVariant() {
-        VariantClear(&m_variant);
+        VariantClear(&mVariant);
     }
 
     void reset() noexcept {
-        VariantClear(&m_variant);
-        VariantInit(&m_variant);
+        VariantClear(&mVariant);
+        VariantInit(&mVariant);
     }
 
     VARIANT* get() noexcept {
-        return &m_variant;
+        return &mVariant;
     }
 
     bool isInt() const noexcept {
-        return m_variant.vt == VT_I4 || m_variant.vt == VT_UI4;
+        return mVariant.vt == VT_I4 || mVariant.vt == VT_UI4;
     }
 
     LONG asInt() const noexcept {
-        return m_variant.lVal;
+        return mVariant.lVal;
     }
 
     static ScopedVariant makeInt(LONG value) {
         ScopedVariant variant;
-        variant.m_variant.vt = VT_I4;
-        variant.m_variant.lVal = value;
+        variant.mVariant.vt = VT_I4;
+        variant.mVariant.lVal = value;
         return variant;
     }
 
 private:
-    VARIANT m_variant;
+    VARIANT mVariant;
 };
 
 #endif /* end of include guard: COM_SCOPED_VARIANT_HPP */

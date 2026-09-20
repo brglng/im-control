@@ -27,7 +27,7 @@ public:
         if (!acquiredProfileMgr) {
             throw COMError(E_POINTER, "CoCreateInstance(CLSID_TF_InputProcessorProfiles, IID_ITfInputProcessorProfileMgr)");
         }
-        m_profileMgr = std::move(acquiredProfileMgr);
+        mProfileMgr = std::move(acquiredProfileMgr);
     }
 
     TfInputProcessorProfileMgr(const TfInputProcessorProfileMgr&) = delete;
@@ -40,7 +40,7 @@ public:
     // Throws COMError when the call fails.
     TF_INPUTPROCESSORPROFILE getActiveProfile(REFGUID catid) const {
         TF_INPUTPROCESSORPROFILE profile = {};
-        HRESULT hr = m_profileMgr.get()->GetActiveProfile(catid, &profile);
+        HRESULT hr = mProfileMgr.get()->GetActiveProfile(catid, &profile);
         if (FAILED(hr)) {
             throw COMError(hr, "ITfInputProcessorProfileMgr::GetActiveProfile");
         }
@@ -51,7 +51,7 @@ public:
     // Throws COMError when the call fails.
     EnumTfInputProcessorProfiles enumProfiles(DWORD flags) const {
         IEnumTfInputProcessorProfiles* enumerator = nullptr;
-        HRESULT hr = m_profileMgr.get()->EnumProfiles(flags, &enumerator);
+        HRESULT hr = mProfileMgr.get()->EnumProfiles(flags, &enumerator);
         ComPtr<IEnumTfInputProcessorProfiles> acquiredEnumerator(enumerator);
         if (FAILED(hr)) {
             throw COMError(hr, "ITfInputProcessorProfileMgr::EnumProfiles");
@@ -70,14 +70,14 @@ public:
                          REFGUID guidProfile,
                          HKL hkl,
                          DWORD flags) const {
-        HRESULT hr = m_profileMgr.get()->ActivateProfile(profileType, langid, clsid, guidProfile, hkl, flags);
+        HRESULT hr = mProfileMgr.get()->ActivateProfile(profileType, langid, clsid, guidProfile, hkl, flags);
         if (FAILED(hr)) {
             throw COMError(hr, "ITfInputProcessorProfileMgr::ActivateProfile");
         }
     }
 
 private:
-    ComPtr<ITfInputProcessorProfileMgr> m_profileMgr;
+    ComPtr<ITfInputProcessorProfileMgr> mProfileMgr;
 };
 
 #endif /* end of include guard: COM_TF_INPUT_PROCESSOR_PROFILE_MGR_HPP */

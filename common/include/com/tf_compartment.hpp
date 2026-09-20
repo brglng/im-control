@@ -11,7 +11,7 @@
 class TfCompartment {
 public:
     explicit TfCompartment(ITfCompartment* compartment) noexcept
-        : m_compartment(compartment) {}
+        : mCompartment(compartment) {}
 
     TfCompartment(const TfCompartment&) = delete;
     TfCompartment& operator=(const TfCompartment&) = delete;
@@ -22,7 +22,7 @@ public:
     // Reads the compartment value. Throws COMError when the call fails.
     ScopedVariant getValue() const {
         ScopedVariant value;
-        HRESULT hr = m_compartment.get()->GetValue(value.get());
+        HRESULT hr = mCompartment.get()->GetValue(value.get());
         if (FAILED(hr)) {
             throw COMError(hr, "ITfCompartment::GetValue");
         }
@@ -31,7 +31,7 @@ public:
 
     // Writes the compartment value. Throws COMError when the call fails.
     void setValue(TfClientId clientId, const VARIANT& value) const {
-        HRESULT hr = m_compartment.get()->SetValue(clientId, &value);
+        HRESULT hr = mCompartment.get()->SetValue(clientId, &value);
         if (FAILED(hr)) {
             throw COMError(hr, "ITfCompartment::SetValue");
         }
@@ -44,7 +44,7 @@ public:
     }
 
 private:
-    ComPtr<ITfCompartment> m_compartment;
+    ComPtr<ITfCompartment> mCompartment;
 };
 
 #endif /* end of include guard: COM_TF_COMPARTMENT_HPP */

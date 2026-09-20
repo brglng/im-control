@@ -8,20 +8,20 @@
 template <typename T>
 class ComPtr {
 public:
-    ComPtr() noexcept : m_ptr(nullptr) {}
-    explicit ComPtr(T* ptr) noexcept : m_ptr(ptr) {}
+    ComPtr() noexcept : mPtr(nullptr) {}
+    explicit ComPtr(T* ptr) noexcept : mPtr(ptr) {}
 
     ComPtr(const ComPtr&) = delete;
     ComPtr& operator=(const ComPtr&) = delete;
 
-    ComPtr(ComPtr&& other) noexcept : m_ptr(other.m_ptr) {
-        other.m_ptr = nullptr;
+    ComPtr(ComPtr&& other) noexcept : mPtr(other.mPtr) {
+        other.mPtr = nullptr;
     }
 
     ComPtr& operator=(ComPtr&& other) noexcept {
         if (this != &other) {
-            reset(other.m_ptr);
-            other.m_ptr = nullptr;
+            reset(other.mPtr);
+            other.mPtr = nullptr;
         }
         return *this;
     }
@@ -31,32 +31,32 @@ public:
     }
 
     void reset(T* ptr = nullptr) noexcept {
-        if (m_ptr) {
-            m_ptr->Release();
+        if (mPtr) {
+            mPtr->Release();
         }
-        m_ptr = ptr;
+        mPtr = ptr;
     }
 
     T* get() const noexcept {
-        return m_ptr;
+        return mPtr;
     }
 
     T* release() noexcept {
-        T* ptr = m_ptr;
-        m_ptr = nullptr;
+        T* ptr = mPtr;
+        mPtr = nullptr;
         return ptr;
     }
 
     T* operator->() const noexcept {
-        return m_ptr;
+        return mPtr;
     }
 
     explicit operator bool() const noexcept {
-        return m_ptr != nullptr;
+        return mPtr != nullptr;
     }
 
 private:
-    T* m_ptr;
+    T* mPtr;
 };
 
 #endif /* end of include guard: COM_PTR_HPP */

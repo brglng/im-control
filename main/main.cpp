@@ -14,6 +14,14 @@
 #include "log.hpp"
 #include "shared_data.hpp"
 #include "version.hpp"
+#include "win32/event.hpp"
+#include "win32/file.hpp"
+#include "win32/file_mapping.hpp"
+#include "win32/handle.hpp"
+#include "win32/mapped_view.hpp"
+#include "win32/mutex.hpp"
+#include "win32/process.hpp"
+#include "winapi_error.hpp"
 
 int printUsage(const char* exeName) {
     const char* programName = exeName;
@@ -186,119 +194,86 @@ int main(int argc, const char *argv[]) {
 
     logInit("main");
 
-    // Use a named mutex for serialization (auto-released when process dies,
-    // unlike file mapping which can leak when hook DLL remains in target)
-    HANDLE hMutex = CreateMutexA(NULL, FALSE, "Local\\IMControlMutex");
-    if (hMutex == NULL) {
-        eprintln("%s: CreateMutex() failed with 0x%lx.", argv[0], GetLastError());
-        LOG_ERROR("CreateMutex() failed with 0x%lx", GetLastError());
-        err = ERR_CREATE_MUTEX;
-    }
-    if (!err) {
-        DWORD dwMutexResult = WaitForSingleObject(hMutex, 10000);
-        if (dwMutexResult != WAIT_OBJECT_0) {
-            eprintln("%s: Timed out waiting for mutex.", argv[0]);
-            LOG_ERROR("Timed out waiting for mutex");
-            CloseHandle(hMutex);
-            return ERR_MUTEX_TIMEOUT;
-        }
-    }
-
-    // Open shared memory for data sharing (no longer used as singleton guard)
-    HANDLE hMapFile = CreateFileMapping(INVALID_HANDLE_VALUE,
-                                        NULL,
-                                        PAGE_READWRITE,
-                                        0,
-                                        sizeof(SharedData),
-                                        SHARED_DATA_NAME);
-    if (hMapFile == NULL) {
-        eprintln("%s: CreateFileMapping failed with 0x%lx.", argv[0], GetLastError());
-        LOG_ERROR("CreateFileMapping failed with 0x%lx", GetLastError());
-        err = ERR_CREATE_FILE_MAPPING;
-    }
-
+    // Tracks the operation that failed so the legacy Err code can be reported.
+    Err step = ERR_CREATE_MUTEX;
+    Mutex mutex;
+    FileMapping mapFile;
+    MappedView sharedDataView;
     SharedData* pSharedData = NULL;
-    if (!err) {
-        // Create a shared memory object to store the IME profile data.
-        pSharedData = (SharedData*)MapViewOfFile(hMapFile,
-                                                 FILE_MAP_ALL_ACCESS,
-                                                 0,
-                                                 0,
-                                                 sizeof(SharedData));
-        if (pSharedData == NULL) {
-            eprintln("%s: MapViewOfFile() failed with 0x%lx.", argv[0], GetLastError());
-            LOG_ERROR("MapViewOfFile() failed with 0x%lx", GetLastError());
-            err = ERR_MAP_VIEW_OF_FILE;
-        } else {
-            new (pSharedData) SharedData();
-        }
-    }
-
-    HANDLE hEvent = NULL;
-    if (!err) {
-        hEvent = CreateEventA(NULL, TRUE, FALSE, "Local\\IMControlDoneEvent");
-        if (hEvent == NULL) {
-            eprintln("%s: CreateEventA() failed with 0x%lx.", argv[0], GetLastError());
-            LOG_ERROR("CreateEventA() failed with 0x%lx", GetLastError());
-            err = ERR_CREATE_EVENT;
-        } else {
-            ResetEvent(hEvent);
-        }
-    }
-
+    Event event;
     HWND hForegroundWindow = NULL;
-    if (!err) {
-        hForegroundWindow = GetForegroundWindow();
-        if (hForegroundWindow == nullptr) {
-            eprintln("%s: GetForegroundWindow() failed with 0x%lx.", argv[0], GetLastError());
-            LOG_ERROR("GetForegroundWindow() failed with 0x%lx", GetLastError());
-            err = ERR_GET_FOREGROUND_WINDOW;
-        }
-    }
-
     DWORD dwThreadId = 0;
     DWORD dwProcessId = 0;
-    if (!err) {
+    Process foregroundProcess;
+    BOOL isWow64 = FALSE;
+    UINT uMsg = 0;
+    Process injectorProcess;
+
+    try {
+        // Use a named mutex for serialization (auto-released when process dies,
+        // unlike file mapping which can leak when hook DLL remains in target)
+        step = ERR_CREATE_MUTEX;
+        mutex = Mutex::create("Local\\IMControlMutex");
+
+        const WaitResult mutexResult = mutex.wait(10000);
+        if (mutexResult != WaitResult::Signaled) {
+            eprintln("%s: Timed out waiting for mutex.", argv[0]);
+            LOG_ERROR("Timed out waiting for mutex");
+            if (mutexResult == WaitResult::Abandoned) {
+                // The previous owner died while holding the mutex, so this
+                // thread owns it now and must release it before returning;
+                // otherwise ownership would survive until the thread exits.
+                try {
+                    mutex.release();
+                } catch (const WinAPIError& e) {
+                    LOG_ERROR("%s", e.what());
+                }
+            }
+            return ERR_MUTEX_TIMEOUT;
+        }
+
+        // Open shared memory for data sharing (no longer used as singleton guard)
+        step = ERR_CREATE_FILE_MAPPING;
+        mapFile = FileMapping::create(SHARED_DATA_NAME, sizeof(SharedData));
+
+        // Create a shared memory object to store the IME profile data.
+        step = ERR_MAP_VIEW_OF_FILE;
+        sharedDataView = mapFile.map(FILE_MAP_ALL_ACCESS, sizeof(SharedData));
+        pSharedData = sharedDataView.as<SharedData>();
+        new (pSharedData) SharedData();
+
+        step = ERR_CREATE_EVENT;
+        event = Event::create("Local\\IMControlDoneEvent", true, false);
+        event.clear();
+
+        step = ERR_GET_FOREGROUND_WINDOW;
+        hForegroundWindow = GetForegroundWindow();
+        if (hForegroundWindow == nullptr) {
+            throw WinAPIError(GetLastError(), "GetForegroundWindow");
+        }
+
         // Get the thread ID of the foreground window.
+        step = ERR_GET_WINDOW_THREAD_PROCESS_ID;
         dwThreadId = GetWindowThreadProcessId(hForegroundWindow, &dwProcessId);
         if (dwThreadId == 0) {
-            eprintln("%s: GetWindowThreadProcessId() failed with 0x%lx.", argv[0], GetLastError());
-	        LOG_ERROR("GetWindowThreadProcessId() failed with 0x%lx", GetLastError());
-            err = ERR_GET_WINDOW_THREAD_PROCESS_ID;
+            throw WinAPIError(GetLastError(), "GetWindowThreadProcessId");
         }
-    }
 
-    HANDLE hForegroundProcess = nullptr;
-    if (!err) {
-        hForegroundProcess = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, dwProcessId);
-        if (!hForegroundProcess) {
-            eprintln("%s: OpenProcess() failed with 0x%lx.", argv[0], GetLastError());
-	        LOG_ERROR("OpenProcess() failed with 0x%lx", GetLastError());
-            err = ERR_OPEN_PROCESS;
+        step = ERR_OPEN_PROCESS;
+        foregroundProcess = Process::open(dwProcessId, PROCESS_QUERY_INFORMATION);
+
+        step = ERR_IS_WOW64_PROCESS;
+        if (!IsWow64Process(foregroundProcess.processHandle(), &isWow64)) {
+            throw WinAPIError(GetLastError(), "IsWow64Process");
         }
-    }
 
-    BOOL isWow64 = FALSE;
-    if (!err) {
-        if (!IsWow64Process(hForegroundProcess, &isWow64)) {
-            eprintln("%s: IsWow64Process() failed with 0x%lx.", argv[0], GetLastError());
-            LOG_ERROR("IsWow64Process() failed with 0x%lx", GetLastError());
-            err = ERR_IS_WOW64_PROCESS;
-        }
-    }
-
-    UINT uMsg = 0;
-    if (!err) {
         // Register a message to be used for the hook.
+        step = ERR_REGISTER_WINDOW_MESSAGE;
         uMsg = RegisterWindowMessage("IMControlWndMsg");
         if (uMsg == 0) {
-            eprintln("%s: RegisterWindowMessage(\"IMControlWndMsg\") failed with 0x%lx.", argv[0], GetLastError());
-            LOG_ERROR("RegisterWindowMessage(\"IMControlWndMsg\") failed with 0x%lx", GetLastError());
-            err = ERR_REGISTER_WINDOW_MESSAGE;
+            throw WinAPIError(GetLastError(), "RegisterWindowMessage");
         }
-    }
 
-    if (!err) {
         // Initialize the shared data structure.
         pSharedData->verb = args.verb;
         pSharedData->hForegroundWindow = hForegroundWindow;
@@ -312,116 +287,101 @@ int main(int argc, const char *argv[]) {
                 LOG_ERROR("Failed to parse key: %s", args.key);
             }
         }
-    }
 
-    if (!err && args.ifKey) {
-        LANGID ifLangId;
-        GUID ifGuidProfile;
-        err = parseKey(argv[0], &ifLangId, &ifGuidProfile, args.ifKey);
-        if (err) {
-            eprintln("%s: Failed to parse if key: %s", argv[0], args.ifKey);
-            LOG_ERROR("Failed to parse if key: %s", args.ifKey);
-        } else {
-            pSharedData->ifLangId = ifLangId;
-            pSharedData->ifGuidProfile = ifGuidProfile;
-        }
-    }
-
-    if (!err && args.elseKey) {
-        LANGID elseLangId;
-        GUID elseGuidProfile;
-        err = parseKey(argv[0], &elseLangId, &elseGuidProfile, args.elseKey);
-        if (err) {
-            eprintln("%s: Failed to parse else key: %s", argv[0], args.elseKey);
-            LOG_ERROR("Failed to parse else key: %s", args.elseKey);
-        } else {
-            pSharedData->elseLangId = elseLangId;
-            pSharedData->elseGuidProfile = elseGuidProfile;
-        }
-    }
-
-    if (args.keyboardOpenClose) {
-        pSharedData->keyboardOpenClose = *args.keyboardOpenClose;
-    }
-
-    pSharedData->getKeyboardState = args.getKeyboardState;
-
-    if (args.conversionMode) {
-        const char* mode = strtok((char*)args.conversionMode, ",");
-        while (mode != NULL && !err) {
-            if (strcmp(mode, "alphanumeric") == 0) {
-                pSharedData->conversionModeNative = false;
-            } else if (strcmp(mode, "native") == 0) {
-                pSharedData->conversionModeNative = true;
+        if (!err && args.ifKey) {
+            LANGID ifLangId;
+            GUID ifGuidProfile;
+            err = parseKey(argv[0], &ifLangId, &ifGuidProfile, args.ifKey);
+            if (err) {
+                eprintln("%s: Failed to parse if key: %s", argv[0], args.ifKey);
+                LOG_ERROR("Failed to parse if key: %s", args.ifKey);
             } else {
-                pSharedData->conversionModeNative = std::nullopt;
-                eprintln("%s: Invalid conversion mode: %s", argv[0], mode);
-                LOG_ERROR("Invalid conversion mode: %s", mode);
-                err = ERR_INVALID_ARGUMENTS;
+                pSharedData->ifLangId = ifLangId;
+                pSharedData->ifGuidProfile = ifGuidProfile;
             }
-            mode = strtok(NULL, ",");
         }
-    }
 
-    const char* bitness = nullptr;
-    std::string injectorPath;
-    DWORD injectorPathBytes = 0;
-    if (!err) {
-        bitness = isWow64 ? "32" : "64";
-
-        injectorPath.resize(65536);
-        injectorPathBytes = GetModuleFileNameA(NULL, &injectorPath[0], (DWORD)injectorPath.size());
-        if (injectorPathBytes == 0) {
-            eprintln("%s: GetModuleFileName() failed with 0x%lx.", argv[0], GetLastError());
-            LOG_ERROR("GetModuleFileName() failed with 0x%lx", GetLastError());
-            err = ERR_GET_MODULE_FILE_NAME;
+        if (!err && args.elseKey) {
+            LANGID elseLangId;
+            GUID elseGuidProfile;
+            err = parseKey(argv[0], &elseLangId, &elseGuidProfile, args.elseKey);
+            if (err) {
+                eprintln("%s: Failed to parse else key: %s", argv[0], args.elseKey);
+                LOG_ERROR("Failed to parse else key: %s", args.elseKey);
+            } else {
+                pSharedData->elseLangId = elseLangId;
+                pSharedData->elseGuidProfile = elseGuidProfile;
+            }
         }
-    }
 
-    STARTUPINFO si;
-    PROCESS_INFORMATION pi;
-    ZeroMemory(&si, sizeof(si));
-    si.cb = sizeof(si);
-    ZeroMemory(&pi, sizeof(pi));
-
-    if (!err) {
-        injectorPath.resize(injectorPathBytes);
-        size_t pos = injectorPath.rfind('\\');
-        if (pos != std::string::npos) {
-            injectorPath.resize(pos + 1);
+        if (args.keyboardOpenClose) {
+            pSharedData->keyboardOpenClose = *args.keyboardOpenClose;
         }
-        injectorPath += "im-control-injector-";
-        injectorPath += bitness;
-        injectorPath += ".exe";
 
-        LOG_INFO("Calling %s", injectorPath.c_str());
+        pSharedData->getKeyboardState = args.getKeyboardState;
 
-        if (!CreateProcessA(injectorPath.c_str(),
-                            NULL,
-                            NULL,
-                            NULL,
-                            FALSE,
-                            0,
-                            NULL,
-                            NULL,
-                            &si,
-                            &pi)) {
-            eprintln("%s: CreateProcessA(\"%s\") failed with 0x%lx.", argv[0], injectorPath.c_str(), GetLastError());
-            LOG_ERROR("CreateProcessA(\"%s\") failed with 0x%lx", injectorPath.c_str(), GetLastError());
-            err = ERR_CREATE_PROCESS;
+        if (args.conversionMode) {
+            const char* mode = strtok((char*)args.conversionMode, ",");
+            while (mode != NULL && !err) {
+                if (strcmp(mode, "alphanumeric") == 0) {
+                    pSharedData->conversionModeNative = false;
+                } else if (strcmp(mode, "native") == 0) {
+                    pSharedData->conversionModeNative = true;
+                } else {
+                    pSharedData->conversionModeNative = std::nullopt;
+                    eprintln("%s: Invalid conversion mode: %s", argv[0], mode);
+                    LOG_ERROR("Invalid conversion mode: %s", mode);
+                    err = ERR_INVALID_ARGUMENTS;
+                }
+                mode = strtok(NULL, ",");
+            }
         }
+
+        const char* bitness = nullptr;
+        std::string injectorPath;
+        DWORD injectorPathBytes = 0;
+        if (!err) {
+            bitness = isWow64 ? "32" : "64";
+
+            injectorPath.resize(65536);
+            step = ERR_GET_MODULE_FILE_NAME;
+            injectorPathBytes = GetModuleFileNameA(NULL, &injectorPath[0], (DWORD)injectorPath.size());
+            if (injectorPathBytes == 0) {
+                throw WinAPIError(GetLastError(), "GetModuleFileNameA");
+            }
+        }
+
+        if (!err) {
+            injectorPath.resize(injectorPathBytes);
+            size_t pos = injectorPath.rfind('\\');
+            if (pos != std::string::npos) {
+                injectorPath.resize(pos + 1);
+            }
+            injectorPath += "im-control-injector-";
+            injectorPath += bitness;
+            injectorPath += ".exe";
+
+            LOG_INFO("Calling %s", injectorPath.c_str());
+
+            step = ERR_CREATE_PROCESS;
+            injectorProcess = Process::spawn(injectorPath.c_str());
+        }
+    } catch (const std::exception& e) {
+        eprintln("%s: %s", argv[0], e.what());
+        LOG_ERROR("%s", e.what());
+        err = step;
     }
 
     // if (!err) {
     //     LOG_INFO("Waiting for injector to finish...");
     //     while (true) {
-    //         DWORD res = WaitForSingleObject(pi.hProcess, 50);
-    //         if (res == WAIT_FAILED) {
+    //         WaitResult res = injectorProcess.wait(50);
+    //         if (res == WaitResult::Failed) {
     //             eprintln("%s: WaitForSingleObject() failed with 0x%lx.", argv[0], GetLastError());
     //             LOG_ERROR("WaitForSingleObject() failed with 0x%lx", GetLastError());
     //             err = ERR_WAIT_FOR_SINGLE_OBJECT;
     //             break;
-    //         } else if (res == WAIT_TIMEOUT) {
+    //         } else if (res == WaitResult::Timeout) {
     //             Sleep(50);
     //         } else {
     //             break;
@@ -432,7 +392,7 @@ int main(int argc, const char *argv[]) {
     //
     // if (!err) {
     //     DWORD exitCode = 0;
-    //     if (GetExitCodeProcess(pi.hProcess, &exitCode)) {
+    //     if (GetExitCodeProcess(injectorProcess.processHandle(), &exitCode)) {
     //         if (exitCode != 0) {
     //             eprintln("%s: injector exited with code %lu.", argv[0], exitCode);
     //             LOG_ERROR("injector exited with code %lu", exitCode);
@@ -443,9 +403,8 @@ int main(int argc, const char *argv[]) {
 
     if (!err) {
         LOG_INFO("Waiting for injector to finish...");
-        DWORD dwWaitResult = WaitForSingleObject(hEvent, 10000);
-        switch (dwWaitResult) {
-            case WAIT_OBJECT_0:
+        switch (event.wait(10000)) {
+            case WaitResult::Signaled:
                 LOG_INFO("Injector finished.");
                 err = (int)pSharedData->err;
                 if (err != 0) {
@@ -453,19 +412,19 @@ int main(int argc, const char *argv[]) {
                     LOG_ERROR("injector exited with code %d", err);
                 }
                 break;
-            case WAIT_TIMEOUT:
+            case WaitResult::Timeout:
                 eprintln("%s: Timed out waiting for injector (10s).", argv[0]);
                 LOG_ERROR("Timed out waiting for injector (10s)");
                 err = ERR_SEND_MESSAGE_TIMEOUT_TIMED_OUT;
                 break;
-            case WAIT_FAILED:
+            case WaitResult::Failed:
                 eprintln("%s: WaitForSingleObject() failed with 0x%lx.", argv[0], GetLastError());
                 LOG_ERROR("WaitForSingleObject() failed with 0x%lx", GetLastError());
                 err = ERR_WAIT_FOR_SINGLE_OBJECT;
                 break;
             default:
-                eprintln("%s: WaitForSingleObject() returned unexpected value 0x%lx.", argv[0], dwWaitResult);
-                LOG_ERROR("WaitForSingleObject() returned unexpected value 0x%lx", dwWaitResult);
+                eprintln("%s: WaitForSingleObject() returned unexpected value 0x%lx.", argv[0], (unsigned long)WAIT_ABANDONED);
+                LOG_ERROR("WaitForSingleObject() returned unexpected value 0x%lx", (unsigned long)WAIT_ABANDONED);
                 err = ERR_WAIT_FOR_SINGLE_OBJECT;
                 break;
         }
@@ -474,12 +433,18 @@ int main(int argc, const char *argv[]) {
     if (!err && args.getKeyboardState) {
         if (pSharedData->keyboardOpenClose.has_value()) {
             FILE* outfile = stdout;
+            File outputFile;
             if (args.outputFile) {
-                outfile = fopen(args.outputFile, "w");
-            }
-            if (!outfile && args.outputFile) {
-                eprintln("%s: fopen(\"%s\") failed with 0x%lx.", argv[0], args.outputFile, GetLastError());
-                LOG_ERROR("fopen(\"%s\") failed with 0x%lx", args.outputFile, GetLastError());
+                try {
+                    outputFile = File::open(args.outputFile, "w");
+                    outfile = outputFile.get();
+                } catch (const WinAPIError& e) {
+                    // Writing the query result to a file is best effort: report
+                    // the failure without changing the exit code.
+                    eprintln("%s: fopen(\"%s\") %s.", argv[0], args.outputFile, e.what());
+                    LOG_ERROR("fopen(\"%s\") %s", args.outputFile, e.what());
+                    outfile = NULL;
+                }
             }
             if (outfile) {
                 if (*pSharedData->keyboardOpenClose) {
@@ -491,20 +456,25 @@ int main(int argc, const char *argv[]) {
                 } else {
                     fprintln(outfile, "close");
                 }
-                if (args.outputFile) {
-                    fclose(outfile);
             }
         } else {
             eprintln("%s: Failed to query keyboard state.", argv[0]);
             LOG_ERROR("Failed to query keyboard state");
             err = ERR_QUERY_KEYBOARD_STATE;
         }
-        }
     } else if (!err && args.verb == VERB_CURRENT) {
         if (pSharedData->langid && pSharedData->guidProfile) {
             FILE* outfile = stdout;
+            File outputFile;
             if (args.outputFile) {
-                outfile = fopen(args.outputFile, "w");
+                try {
+                    outputFile = File::open(args.outputFile, "w");
+                    outfile = outputFile.get();
+                } catch (const WinAPIError& e) {
+                    eprintln("%s: fopen(\"%s\") %s.", argv[0], args.outputFile, e.what());
+                    LOG_ERROR("fopen(\"%s\") %s", args.outputFile, e.what());
+                    outfile = NULL;
+                }
             }
             if (outfile) {
                 fprintln(outfile, "%04X-{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
@@ -517,34 +487,30 @@ int main(int argc, const char *argv[]) {
                     pSharedData->guidProfile->Data4[4], pSharedData->guidProfile->Data4[5],
                     pSharedData->guidProfile->Data4[6], pSharedData->guidProfile->Data4[7]
                 );
-                if (args.outputFile) {
-                    fclose(outfile);
-                }
-            } else {
-                eprintln("%s: fopen(\"%s\") failed with 0x%lx.", argv[0], args.outputFile, GetLastError());
-                LOG_ERROR("fopen(\"%s\") failed with 0x%lx", args.outputFile, GetLastError());
             }
         }
     }
 
     LOG_INFO("Cleaning up...");
 
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    CloseHandle(hForegroundProcess);
+    // The other owners are released first, matching the original cleanup order:
+    // the mutex stays held until the shared resources are gone, so a concurrent
+    // invocation cannot start while they are still open.
+    injectorProcess.reset();
+    foregroundProcess.reset();
+    event.reset();
+    pSharedData = NULL;
+    sharedDataView.reset();
+    mapFile.reset();
 
-    if (hEvent != NULL) {
-        CloseHandle(hEvent);
-    }
-    if (pSharedData != NULL) {
-        UnmapViewOfFile(pSharedData);
-    }
-    if (hMapFile != NULL) {
-        CloseHandle(hMapFile);
-    }
-    if (hMutex != NULL) {
-        ReleaseMutex(hMutex);
-        CloseHandle(hMutex);
+    if (mutex) {
+        try {
+            mutex.release();
+        } catch (const WinAPIError& e) {
+            // Releasing is best effort: the kernel frees the mutex when the
+            // process exits, so this must not change the exit code.
+            LOG_ERROR("%s", e.what());
+        }
     }
 
     LOG_INFO("Exiting with code %d", err);

@@ -7,7 +7,7 @@
 #include "com/com_ptr.hpp"
 #include "com/tf_compartment_mgr.hpp"
 #include "com_error.hpp"
-#include "winapi_error.hpp"
+#include "win32/module.hpp"
 
 // Thin wrapper around ITfThreadMgr.
 //
@@ -22,37 +22,20 @@ public:
     // in msctf.dll dynamically. Throws WinAPIError when the module or the
     // export cannot be loaded, and COMError when TF_GetThreadMgr fails.
     static TfThreadMgr getThreadMgrSingleton() {
-        HMODULE module = GetModuleHandleW(L"msctf.dll");
-        bool ownsModule = false;
-        if (!module) {
-            module = LoadLibraryW(L"msctf.dll");
-            if (!module) {
-                throw WinAPIError(GetLastError(), "LoadLibraryW(msctf.dll)");
-            }
-            ownsModule = true;
-        }
+        Module module = Module::acquire(L"msctf.dll");
+        auto getThreadMgr = module.getProcAddress<PFN_TF_GetThreadMgr>("TF_GetThreadMgr");
 
-        try {
-            auto getThreadMgr = reinterpret_cast<PFN_TF_GetThreadMgr>(GetProcAddress(module, "TF_GetThreadMgr"));
-            if (!getThreadMgr) {
-                throw WinAPIError(GetLastError(), "GetProcAddress(msctf.dll, TF_GetThreadMgr)");
-            }
-            ITfThreadMgr* threadMgr = nullptr;
-            HRESULT hr = getThreadMgr(&threadMgr);
-            ComPtr<ITfThreadMgr> acquiredThreadMgr(threadMgr);
-            if (FAILED(hr)) {
-                throw COMError(hr, "TF_GetThreadMgr");
-            }
-            if (!acquiredThreadMgr) {
-                throw COMError(E_POINTER, "TF_GetThreadMgr");
-            }
-            return TfThreadMgr(acquiredThreadMgr.release(), module, ownsModule);
-        } catch (...) {
-            if (ownsModule) {
-                FreeLibrary(module);
-            }
-            throw;
+        ITfThreadMgr* threadMgr = nullptr;
+        HRESULT hr = getThreadMgr(&threadMgr);
+        ComPtr<ITfThreadMgr> acquiredThreadMgr(threadMgr);
+        if (FAILED(hr)) {
+            throw COMError(hr, "TF_GetThreadMgr");
         }
+        if (!acquiredThreadMgr) {
+            throw COMError(E_POINTER, "TF_GetThreadMgr");
+        }
+        // The module wrapper frees the library on every failure path above.
+        return TfThreadMgr(acquiredThreadMgr.release(), std::move(module));
     }
 
     TfThreadMgr(const TfThreadMgr&) = delete;
@@ -60,11 +43,8 @@ public:
 
     TfThreadMgr(TfThreadMgr&& other) noexcept
         : mThreadMgr(std::move(other.mThreadMgr)),
-          mModule(other.mModule),
-          mOwnsModule(other.mOwnsModule),
+          mModule(std::move(other.mModule)),
           mClientId(other.mClientId) {
-        other.mModule = nullptr;
-        other.mOwnsModule = false;
         other.mClientId = TF_CLIENTID_NULL;
     }
 
@@ -72,11 +52,8 @@ public:
         if (this != &other) {
             release();
             mThreadMgr = std::move(other.mThreadMgr);
-            mModule = other.mModule;
-            mOwnsModule = other.mOwnsModule;
+            mModule = std::move(other.mModule);
             mClientId = other.mClientId;
-            other.mModule = nullptr;
-            other.mOwnsModule = false;
             other.mClientId = TF_CLIENTID_NULL;
         }
         return *this;
@@ -116,10 +93,9 @@ public:
 private:
     typedef HRESULT(WINAPI* PFN_TF_GetThreadMgr)(ITfThreadMgr**);
 
-    TfThreadMgr(ITfThreadMgr* threadMgr, HMODULE module, bool ownsModule) noexcept
+    TfThreadMgr(ITfThreadMgr* threadMgr, Module&& module) noexcept
         : mThreadMgr(threadMgr),
-          mModule(module),
-          mOwnsModule(ownsModule),
+          mModule(std::move(module)),
           mClientId(TF_CLIENTID_NULL) {}
 
     void release() noexcept {
@@ -127,17 +103,13 @@ private:
             mThreadMgr.get()->Deactivate();
             mClientId = TF_CLIENTID_NULL;
         }
+        // The interface must be released before the module that implements it.
         mThreadMgr.reset();
-        if (mOwnsModule && mModule) {
-            FreeLibrary(mModule);
-            mModule = nullptr;
-            mOwnsModule = false;
-        }
+        mModule.reset();
     }
 
     ComPtr<ITfThreadMgr> mThreadMgr;
-    HMODULE mModule;
-    bool mOwnsModule;
+    Module mModule;
     TfClientId mClientId;
 };
 

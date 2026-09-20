@@ -2,65 +2,17 @@
 #include <conio.h>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 #include <mutex>
 #include <shlobj.h>
+#include <string>
 #include <windows.h>
 #include "log.hpp"
-
-class LogFile {
-    FILE* mFile;
-public:
-    LogFile() : mFile(nullptr) {}
-
-    void init(const char* name) {
-        std::string filename;
-        filename.resize(65536);
-        HRESULT hr = SHGetFolderPathA(NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, &filename[0]);
-        if (SUCCEEDED(hr)) {
-            filename.resize(strlen(filename.c_str()));
-            filename += "\\im-control";
-            if (CreateDirectoryA(filename.c_str(), NULL) || GetLastError() == ERROR_ALREADY_EXISTS) {
-                filename += '\\';
-                filename += name;
-                filename += ".log";
-                mFile = fopen(filename.c_str(), "w");
-            }
-        }
-    }
-
-    LogFile(const LogFile&) = delete;
-    LogFile& operator=(const LogFile&) = delete;
-
-    LogFile(LogFile&& other) noexcept : mFile(other.mFile) {
-        other.mFile = nullptr;
-    }
-
-    LogFile& operator=(LogFile&& other) noexcept {
-        if (this != &other) {
-            if (mFile) {
-                fclose(mFile);
-            }
-            mFile = other.mFile;
-            other.mFile = nullptr;
-        }
-        return *this;
-    }
-
-    ~LogFile() {
-        if (mFile) {
-            fclose(mFile);
-            mFile = nullptr;
-        }
-    }
-
-    FILE* get() const {
-        return mFile;
-    }
-};
+#include "win32/file.hpp"
 
 static std::once_flag log_init_flag{};
-static LogFile log_file;
+static File log_file;
 
 static bool g_consoleActive = false;
 
@@ -72,7 +24,23 @@ static bool g_consoleVisible = false;
 
 void logInit(const char* name) {
     std::call_once(log_init_flag, [name]() {
-        log_file.init(name);
+        std::string filename;
+        filename.resize(65536);
+        HRESULT hr = SHGetFolderPathA(NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, &filename[0]);
+        if (SUCCEEDED(hr)) {
+            filename.resize(strlen(filename.c_str()));
+            filename += "\\im-control";
+            if (CreateDirectoryA(filename.c_str(), NULL) || GetLastError() == ERROR_ALREADY_EXISTS) {
+                filename += '\\';
+                filename += name;
+                filename += ".log";
+                try {
+                    log_file = File::open(filename.c_str(), "w");
+                } catch (const WinAPIError&) {
+                    // Logging only aids debugging: keep running without a log file.
+                }
+            }
+        }
     });
 }
 

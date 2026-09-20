@@ -1,12 +1,18 @@
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <string>
 #include <windows.h>
 #include <msctf.h>
 #include "err.hpp"
 #include "log.hpp"
 #include "shared_data.hpp"
+#include "win32/file_mapping.hpp"
+#include "win32/mapped_view.hpp"
+#include "win32/module.hpp"
+#include "win32/windows_hook.hpp"
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
     int err = OK;
@@ -19,43 +25,40 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     logInit("injector32");
 #endif
 
-    HANDLE hMapFile = OpenFileMapping(FILE_MAP_ALL_ACCESS, FALSE, SHARED_DATA_NAME);
-    if (hMapFile == NULL) {
-        LOG_ERROR("OpenFileMapping() failed with 0x%lx", GetLastError());
-        err = ERR_OPEN_FILE_MAPPING;
-    }
-
-    SharedData* pSharedData = NULL;
-    if (!err) {
-        // Map the shared memory object to the process's address space.
-        pSharedData = (SharedData*)MapViewOfFile(hMapFile,
-                                                 FILE_MAP_ALL_ACCESS,
-                                                 0,
-                                                 0,
-                                                 sizeof(SharedData));
-        if (pSharedData == NULL) {
-            LOG_ERROR("MapViewOfFile() failed with 0x%lx", GetLastError());
-            err = ERR_MAP_VIEW_OF_FILE;
-        }
-    }
-
-    HWND hForegroundWindow = pSharedData->hForegroundWindow;
-    DWORD dwThreadId = pSharedData->dwThreadId;
-    UINT uMsg = pSharedData->uMsg;
-
+    // Tracks the operation that failed so the legacy Err code can be reported.
+    Err step = ERR_OPEN_FILE_MAPPING;
+    FileMapping mapFile;
+    MappedView sharedDataView;
+    SharedData* pSharedData = nullptr;
+    Module hookModule;
+    WindowsHook hook;
+    HWND hForegroundWindow = nullptr;
+    DWORD dwThreadId = 0;
+    UINT uMsg = 0;
     std::string dllPath;
     DWORD dllPathBytes = 0;
-    if (!err) {
+
+    try {
+        step = ERR_OPEN_FILE_MAPPING;
+        mapFile = FileMapping::open(SHARED_DATA_NAME, FILE_MAP_ALL_ACCESS);
+
+        // Map the shared memory object to the process's address space.
+        step = ERR_MAP_VIEW_OF_FILE;
+        sharedDataView = mapFile.map(FILE_MAP_ALL_ACCESS, sizeof(SharedData));
+        pSharedData = sharedDataView.as<SharedData>();
+
+        hForegroundWindow = pSharedData->hForegroundWindow;
+        dwThreadId = pSharedData->dwThreadId;
+        uMsg = pSharedData->uMsg;
+
+        step = ERR_GET_MODULE_FILE_NAME;
         dllPath.resize(65536);
         dllPathBytes = GetModuleFileNameA(NULL, &dllPath[0], (DWORD)dllPath.size());
         if (dllPathBytes == 0) {
-            LOG_ERROR("GetModuleFileName() failed with 0x%lx", GetLastError());
-            err = ERR_GET_MODULE_FILE_NAME;
+            throw WinAPIError(GetLastError(), "GetModuleFileNameA");
         }
-    }
 
-    HMODULE hDll = NULL;
-    if (!err) {
+        step = ERR_LOAD_LIBRARY;
         dllPath.resize(dllPathBytes);
         size_t pos = dllPath.rfind('\\');
         if (pos != std::string::npos) {
@@ -64,34 +67,20 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         dllPath += "im-control-hook-";
 #ifdef _WIN64
         dllPath += "64.dll";
-        hDll = LoadLibrary(dllPath.c_str());
 #else
         dllPath += "32.dll";
-        hDll = LoadLibrary(dllPath.c_str());
 #endif
-        if (hDll == NULL) {
-            LOG_ERROR("LoadLibrary(\"im-control-hook.dll\") failed with 0x%lx", GetLastError());
-            err = ERR_LOAD_LIBRARY;
-        }
-    }
+        hookModule = Module::load(dllPath.c_str());
 
-    HOOKPROC hHookProc = NULL;
-    if (!err) {
-        hHookProc = (HOOKPROC)GetProcAddress(hDll, "IMControl_WndProcHook");
-        if (hHookProc == NULL) {
-            LOG_ERROR("GetProcAddress(\"IMControl_WndProcHook\") failed with 0x%lx", GetLastError());
-            err = ERR_GET_PROC_ADDRESS;
-        }
-    }
+        step = ERR_GET_PROC_ADDRESS;
+        HOOKPROC hookProc = hookModule.getProcAddress<HOOKPROC>("IMControl_WndProcHook");
 
-    HHOOK hHook = NULL;
-    if (!err) {
         // Set a hook to intercept the window message.
-        hHook = SetWindowsHookEx(WH_CALLWNDPROC, hHookProc, hDll, dwThreadId);
-        if (hHook == NULL) {
-            LOG_ERROR("SetWindowsHookEx() failed with 0x%lx", GetLastError());
-            err = ERR_SET_WINDOWS_HOOK_EX;
-        }
+        step = ERR_SET_WINDOWS_HOOK_EX;
+        hook = WindowsHook::install(WH_CALLWNDPROC, hookProc, hookModule.get(), dwThreadId);
+    } catch (const std::exception& e) {
+        LOG_ERROR("%s", e.what());
+        err = step;
     }
 
     if (!err) {
@@ -121,21 +110,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                 err = ERR_SEND_MESSAGE_TIMEOUT;
             }
         }
-    }
-
-    LOG_INFO("Cleaning up...");
-
-    if (hHook != NULL) {
-        UnhookWindowsHookEx(hHook);
-    }
-    if (hDll != NULL) {
-        FreeLibrary(hDll);
-    }
-    if (pSharedData != NULL) {
-        UnmapViewOfFile(pSharedData);
-    }
-    if (hMapFile != NULL) {
-        CloseHandle(hMapFile);
     }
 
     LOG_INFO("Exiting with code %d", err);

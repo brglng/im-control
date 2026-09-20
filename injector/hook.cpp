@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <string>
 #include <windows.h>
 #include <msctf.h>
 #include "com/com_initializer.hpp"
@@ -13,27 +14,29 @@
 #include "com_error.hpp"
 #include "log.hpp"
 #include "shared_data.hpp"
+#include "win32/event.hpp"
+#include "win32/file_mapping.hpp"
+#include "win32/mapped_view.hpp"
+#include "win32/registry_key.hpp"
 #include "winapi_error.hpp"
 
-static HANDLE g_hMapFile = NULL;
-static HANDLE g_hEvent = NULL;
+static FileMapping g_mapFile;
+static Event g_event;
+static MappedView g_sharedDataView;
 static SharedData* g_pSharedData = NULL;
 static bool g_isWeaselToggleImeOnOpenClose = false;
 
+// Reads the Weasel option that ties the IME open state to the OPENCLOSE
+// compartment. A missing key or value means the option is not enabled.
 static bool ReadToggleImeOnOpenClose() {
-    HKEY hKey;
-    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Rime\\weasel", 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+    try {
+        RegistryKey key = RegistryKey::open(HKEY_CURRENT_USER, "Software\\Rime\\weasel", KEY_READ);
+        return _stricmp(key.queryString("ToggleImeOnOpenClose").c_str(), "yes") == 0;
+    } catch (...) {
+        // Best effort: a missing key or value, or any other failure, means the
+        // option is not enabled. Nothing may escape into DllMain.
         return false;
-    char value[8] = {0};
-    DWORD valueSize = sizeof(value);
-    DWORD type = 0;
-    bool result = false;
-    if (RegQueryValueExA(hKey, "ToggleImeOnOpenClose", NULL, &type, (LPBYTE)value, &valueSize) == ERROR_SUCCESS
-        && type == REG_SZ) {
-        result = (_stricmp(value, "yes") == 0);
     }
-    RegCloseKey(hKey);
-    return result;
 }
 
 // Applies the requested input method state inside the hooked thread.
@@ -199,11 +202,12 @@ static void applyInputMethodState() {
         // }
     }
 
-    if (!SetEvent(g_hEvent)) {
-        LOG_ERROR("SetEvent() failed with 0x%lx", GetLastError());
-        g_pSharedData->err = ERR_SET_EVENT;
-    } else {
+    try {
+        g_event.set();
         LOG_INFO("SetEvent() succeeded");
+    } catch (const WinAPIError& e) {
+        LOG_ERROR("SetEvent() failed with 0x%lx", e.code());
+        g_pSharedData->err = ERR_SET_EVENT;
     }
 }
 
@@ -242,35 +246,51 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK IMControl_WndProcHook(int nCod
 INT APIENTRY DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     switch (fdwReason) {
         case DLL_PROCESS_ATTACH:
+            // No exception may escape DllMain, so every step below is guarded.
+            // Logging is best effort: being unable to open the log file must
+            // not fail the attach.
+            try {
 #ifdef _WIN64
-            logInit("hook64");
+                logInit("hook64");
 #else
-            logInit("hook32");
+                logInit("hook32");
 #endif
-            g_hMapFile = OpenFileMapping(FILE_MAP_ALL_ACCESS, FALSE, SHARED_DATA_NAME);
-            if (g_hMapFile == NULL) {
-                LOG_INFO("OpenFileMapping() failed with 0x%0lx\n", GetLastError());
-                return FALSE;
+            } catch (...) {
             }
-            g_pSharedData = (SharedData*)MapViewOfFile(g_hMapFile,
-                                                       FILE_MAP_ALL_ACCESS,
-                                                       0,
-                                                       0,
-                                                       sizeof(SharedData));
-            if (g_pSharedData == NULL) {
-                LOG_INFO("MapViewOfFile() failed with 0x%0lx\n", GetLastError());
-                CloseHandle(g_hMapFile);
-                g_hMapFile = NULL;
+
+            try {
+                g_mapFile = FileMapping::open(SHARED_DATA_NAME, FILE_MAP_ALL_ACCESS);
+            } catch (const WinAPIError& e) {
+                LOG_INFO("OpenFileMapping() failed with 0x%0lx\n", e.code());
+                return FALSE;
+            } catch (...) {
                 return FALSE;
             }
 
-            g_hEvent = OpenEventA(EVENT_MODIFY_STATE, FALSE, "Local\\IMControlDoneEvent");
-            if (g_hEvent == NULL) {
-                LOG_ERROR("OpenEventA() failed with 0x%lx", GetLastError());
-                UnmapViewOfFile(g_pSharedData);
+            try {
+                g_sharedDataView = g_mapFile.map(FILE_MAP_ALL_ACCESS, sizeof(SharedData));
+                g_pSharedData = g_sharedDataView.as<SharedData>();
+            } catch (const WinAPIError& e) {
+                LOG_INFO("MapViewOfFile() failed with 0x%0lx\n", e.code());
+                g_mapFile.reset();
+                return FALSE;
+            } catch (...) {
+                g_mapFile.reset();
+                return FALSE;
+            }
+
+            try {
+                g_event = Event::open("Local\\IMControlDoneEvent", EVENT_MODIFY_STATE);
+            } catch (const WinAPIError& e) {
+                LOG_ERROR("OpenEventA() failed with 0x%lx", e.code());
                 g_pSharedData = NULL;
-                CloseHandle(g_hMapFile);
-                g_hMapFile = NULL;
+                g_sharedDataView.reset();
+                g_mapFile.reset();
+                return FALSE;
+            } catch (...) {
+                g_pSharedData = NULL;
+                g_sharedDataView.reset();
+                g_mapFile.reset();
                 return FALSE;
             }
 
@@ -278,18 +298,12 @@ INT APIENTRY DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
 
             break;
         case DLL_PROCESS_DETACH:
-            if (g_hEvent) {
-                CloseHandle(g_hEvent);
-                g_hEvent = NULL;
-            }
-            if (g_pSharedData) {
-                UnmapViewOfFile(g_pSharedData);
-                g_pSharedData = NULL;
-            }
-            if (g_hMapFile) {
-                CloseHandle(g_hMapFile);
-                g_hMapFile = NULL;
-            }
+            // The wrappers are released explicitly: destructors of file-scope
+            // objects run after DllMain, which is too late here.
+            g_event.reset();
+            g_pSharedData = NULL;
+            g_sharedDataView.reset();
+            g_mapFile.reset();
             break;
     }
     return TRUE;

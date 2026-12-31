@@ -37,6 +37,13 @@ static HANDLE g_hEvent = NULL;
 static SharedData* g_pSharedData = NULL;
 static bool g_isWeaselToggleImeOnOpenClose = false;
 
+// Weasel TSF text service CLSID (same constant in weasel's WeaselTSF/Globals.cpp).
+static const GUID kWeaselTextServiceClsid = {
+    0xa3f4cded,
+    0xb1e9,
+    0x41ee,
+    {0x9c, 0xa6, 0x7b, 0x4d, 0x0d, 0xe6, 0xcb, 0x0a}};
+
 static bool ReadToggleImeOnOpenClose() {
     HKEY hKey;
     if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Rime\\weasel", 0, KEY_READ, &hKey) != ERROR_SUCCESS)
@@ -79,10 +86,11 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK IMControl_WndProcHook(int nCod
                                       (void**)&pProfileMgr);
             }
 
-            TF_INPUTPROCESSORPROFILE prevProfile;
+            TF_INPUTPROCESSORPROFILE prevProfile = {};
             if (SUCCEEDED(hr)) {
                 hr = pProfileMgr->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD, &prevProfile);
             }
+            const bool haveActiveProfile = SUCCEEDED(hr);
 
             if (g_pSharedData->verb == VERB_SWITCH) {
                 if (SUCCEEDED(hr)) {
@@ -325,24 +333,29 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK IMControl_WndProcHook(int nCod
                         }
                     }
 
-                    // if (g_isWeaselToggleImeOnOpenClose && g_pSharedData->conversionModeNative && !g_pSharedData->keyboardOpenClose) {
-                    //     ITfCompartment* ocCompartment = nullptr;
-                    //     HRESULT hrOC = pCompartmentMgr->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &ocCompartment);
-                    //     if (SUCCEEDED(hrOC)) {
-                    //         VARIANT varOC;
-                    //         VariantInit(&varOC);
-                    //         hrOC = ocCompartment->GetValue(&varOC);
-                    //         if (SUCCEEDED(hrOC) && (varOC.vt == VT_I4 || varOC.vt == VT_UI4) && varOC.lVal == 0) {
-                    //             VARIANT varSet;
-                    //             VariantInit(&varSet);
-                    //             varSet.vt = VT_I4;
-                    //             varSet.lVal = 1;
-                    //             ocCompartment->SetValue(clientId, &varSet);
-                    //         }
-                    //         VariantClear(&varOC);
-                    //         ocCompartment->Release();
-                    //     }
-                    // }
+                    if (g_isWeaselToggleImeOnOpenClose && g_pSharedData->conversionModeNative && !g_pSharedData->keyboardOpenClose) {
+                        if (haveActiveProfile && IsEqualGUID(prevProfile.clsid, kWeaselTextServiceClsid)) {
+                            LOG_INFO("Active IME is Weasel, reopening OPENCLOSE");
+                            ITfCompartment* ocCompartment = nullptr;
+                            HRESULT hrOC = pCompartmentMgr->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &ocCompartment);
+                            if (SUCCEEDED(hrOC)) {
+                                VARIANT varOC;
+                                VariantInit(&varOC);
+                                hrOC = ocCompartment->GetValue(&varOC);
+                                if (SUCCEEDED(hrOC) && (varOC.vt == VT_I4 || varOC.vt == VT_UI4) && varOC.lVal == 0) {
+                                    VARIANT varSet;
+                                    VariantInit(&varSet);
+                                    varSet.vt = VT_I4;
+                                    varSet.lVal = 1;
+                                    ocCompartment->SetValue(clientId, &varSet);
+                                }
+                                VariantClear(&varOC);
+                                ocCompartment->Release();
+                            }
+                        } else {
+                            LOG_INFO("Active IME is not Weasel, skipping OPENCLOSE reopen");
+                        }
+                    }
                 } else {
                     LOG_ERROR("ERROR: QueryInterface(IID_ITfCompartmentMgr) failed with 0x%0lx", hr);
                 }
